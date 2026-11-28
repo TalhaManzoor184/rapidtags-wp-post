@@ -348,7 +348,7 @@ function devto_post($title, $html_content, $excerpt, $tags, $canonical_url) {
 // ============================================================
 // MAIN FLOW
 // ============================================================
-log_msg("=== RTAI Auto Blogger Starting ===");
+log_msg("=== RTAI Auto Blogger Starting (v2) ===");
 
 // Step 1: Get trending topic
 log_msg("Step 1: Finding trending topic...");
