@@ -575,12 +575,11 @@ if ($result) {
 }
 
 // Step 6: Publish to dev.to (cross-post with canonical URL)
-if (DEVTO_API_KEY && $result) {
-    log_msg("Step 6: Cross-posting to dev.to...");
+$devto_key = DEVTO_API_KEY;
+log_msg("Step 6: DEVTO_API_KEY " . (empty($devto_key) ? "NOT SET — skipping" : "set (" . strlen($devto_key) . " chars) — posting..."));
+if (!empty($devto_key) && $result) {
     $canonical_url = $result['link'];
     devto_post($post_title, $post_content, $post_excerpt, $tags, $canonical_url);
-} else {
-    log_msg("Step 6: Skipping dev.to (no API key or WP failed)");
 }
 
 log_msg("=== RTAI Auto Blogger Done ===");
