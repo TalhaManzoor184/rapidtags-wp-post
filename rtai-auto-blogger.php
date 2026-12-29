@@ -19,6 +19,9 @@ define('WP_USERNAME',    getenv('WP_USERNAME')     ?: 'admin');
 define('WP_APP_PASSWORD',getenv('WP_APP_PASSWORD') ?: 'YOUR_WP_APP_PASSWORD_HERE');
 define('DEVTO_API_KEY',  getenv('DEVTO_API_KEY')   ?: '');
 define('LOG_FILE',       __DIR__ . '/rtai-blogger.log');
+define('DRY_RUN',        in_array(strtolower((string)getenv('DRY_RUN')), ['1', 'true'], true));
+
+require __DIR__ . '/rtai-dedupe.php';
 
 // ============================================================
 // LOGGING
@@ -320,6 +323,8 @@ function devto_post($title, $html_content, $excerpt, $tags, $canonical_url) {
         CURLOPT_HTTPHEADER     => [
             'Content-Type: application/json',
             'api-key: ' . DEVTO_API_KEY,
+            'Accept: application/vnd.forem.api-v1+json',
+            'User-Agent: RapidTagsAI-Blogger/1.0 (+https://rapidtagsai.com)',
         ],
         CURLOPT_TIMEOUT        => 30,
     ]);
@@ -353,67 +358,78 @@ log_msg("=== RTAI Auto Blogger Starting (v2) ===");
 // Step 1: Get trending topic
 log_msg("Step 1: Finding trending topic...");
 
-$today = date('Y-m-d');
-$topic_prompt = "You are an SEO expert for a YouTube tag generator website (rapidtagsai.com).
+$existing = rtai_existing_posts();
+if (!$existing) {
+    log_msg("FATAL: Existing posts could not be read, so duplicates cannot be ruled out. Nothing published.");
+    exit(1);
+}
+log_msg("Existing posts loaded: " . count($existing));
+
+$today      = date('Y-m-d');
+$year       = date('Y');
+$title_list = implode("\n", array_unique(array_column($existing, 'title')));
+$rejected   = [];
+$topic_data = null;
+
+for ($round = 1; $round <= 3 && !$topic_data; $round++) {
+    $avoid = $rejected ? "\n\nThese ideas were just rejected as duplicates, do not repeat them:\n" . implode("\n", $rejected) : '';
+    $topic_prompt = "You plan articles for rapidtagsai.com, a free tag, hashtag, title and description tool for YouTube, TikTok and Instagram creators.
 Today is {$today}.
 
-We need to rank for NON-BRANDED keywords. Pick ONE topic from these HIGH-PRIORITY keyword clusters
-(rotate through them — do not repeat the same topic twice):
-
-PRIORITY 1 — Tag Generator cluster (most impressions, position 23-29):
-- \"tags generator\", \"tag generator\", \"generate tags\", \"generator tag\", \"ai tag generator\"
-  → Post ideas: \"Best Free Tag Generator for YouTube & TikTok 2027\", \"How to Generate Tags for YouTube Videos\"
-
-PRIORITY 2 — TikTok Hashtag Generator (308 impressions, position 53 — huge gap):
-- \"ai tiktok hashtag generator\", \"tiktok tags generator\", \"tiktok tag generator\"
-  → Post ideas: \"Best AI TikTok Hashtag Generator Free 2027\", \"TikTok Tags Generator: Get Viral Fast\"
-
-PRIORITY 3 — YouTube SEO Tools cluster (position 34-59):
-- \"free youtube seo tools\", \"youtube seo tool free\", \"yt seo tools\", \"free seo tools for youtube\"
-  → Post ideas: \"5 Free YouTube SEO Tools to Grow Your Channel 2027\"
-
-PRIORITY 4 — Clickbait / Content Tools (position 42-52):
-- \"clickbait title generator\", \"video idea generator\"
-  → Post ideas: \"Best Clickbait Title Generator for YouTube 2027\"
-
-PRIORITY 5 — Monetization & CPM (position 44-71):
-- \"youtube monetization requirements 2026\", \"highest cpm youtube niches 2026\"
-  → Post ideas: \"YouTube Monetization Requirements 2027: Complete Guide\"
+Suggest 10 NEW article topics. Each must answer a different, specific question that a creator would search for.
+Spread them across: YouTube SEO, TikTok growth, Instagram, Shorts and Reels, titles and thumbnails, descriptions, analytics, monetization, niche-specific advice (gaming, cooking, education and so on), and troubleshooting.
 
 Rules:
-1. Pick the cluster with the most search volume opportunity today
-2. Include current year (2026 or 2027) in the title for freshness
-3. The post MUST mention rapidtagsai.com as the free tool
-4. Focus on what creators actually search for
+1. The blog already covers every title listed below. Do not suggest the same topic in other words.
+2. No \"best tag generator\" or \"best hashtag generator\" articles. The blog has far too many.
+3. Titles under 60 characters. Add the year {$year} only when the answer depends on it.
+4. No invented statistics, trends or features.
 
-Return ONLY a JSON object like:
-{\"topic\": \"Best AI TikTok Hashtag Generator Free 2027\", \"keyword\": \"ai tiktok hashtag generator\", \"tags\": [\"tiktok hashtag generator\", \"tiktok tags\", \"ai hashtags\", \"tiktok seo\", \"2027\"], \"category\": \"tiktok-tips\"}";
+EXISTING TITLES:
+{$title_list}{$avoid}
 
-$topic_json = gemini_request($topic_prompt, true);
-if (!$topic_json) {
-    log_msg("FATAL: Could not get topic from Gemini");
-    exit(1);
+Return ONLY a JSON array of 10 objects like:
+[{\"topic\": \"title\", \"keyword\": \"main search phrase\", \"tags\": [\"tag one\", \"tag two\"], \"category\": \"youtube-tips | tiktok-tips | instagram-tips | seo-tips\"}]";
+
+    $topic_json = gemini_request($topic_prompt, true);
+    if (!$topic_json) {
+        log_msg("FATAL: Could not get topics from Gemini");
+        exit(1);
+    }
+    $ideas = json_decode(preg_replace('/^```(?:json)?\s*|\s*```$/', '', trim($topic_json)), true);
+    if (!is_array($ideas)) {
+        log_msg("Round $round: invalid topic JSON");
+        continue;
+    }
+    foreach ($ideas as $idea) {
+        if (!is_array($idea) || empty($idea['topic']) || !is_string($idea['topic'])) continue;
+        $clash = rtai_find_duplicate($idea['topic'], $existing);
+        if ($clash === null) {
+            $topic_data = $idea;
+            break;
+        }
+        log_msg("Rejected: {$idea['topic']} (same as: $clash)");
+        $rejected[] = $idea['topic'];
+    }
 }
 
-// Parse topic
-$topic_json = trim($topic_json);
-// Strip markdown code blocks if present
-$topic_json = preg_replace('/^```json\s*/m', '', $topic_json);
-$topic_json = preg_replace('/^```\s*/m', '', $topic_json);
-$topic_data = json_decode($topic_json, true);
-
-if (!$topic_data || !isset($topic_data['topic'])) {
-    log_msg("ERROR: Invalid topic JSON: $topic_json");
-    exit(1);
+if (!$topic_data) {
+    log_msg("No new topic found after 3 rounds. Nothing published today.");
+    exit(0);
 }
 
-$topic    = $topic_data['topic'];
+$topic    = trim($topic_data['topic']);
 $keyword  = $topic_data['keyword'] ?? $topic;
-$tags     = $topic_data['tags'] ?? ['youtube', 'seo', '2026'];
+$tags     = (array)($topic_data['tags'] ?? ['youtube', 'seo']);
 $category = $topic_data['category'] ?? 'youtube-tips';
 
 log_msg("Topic selected: $topic");
 log_msg("Keyword: $keyword");
+
+if (DRY_RUN) {
+    log_msg("DRY RUN: stopping here, nothing written or published.");
+    exit(0);
+}
 
 // Step 2: Generate full post
 log_msg("Step 2: Writing full blog post...");
@@ -474,19 +490,27 @@ foreach ($lines as $line) {
 
 $post_content = implode("\n", $content_lines);
 
-// Fallbacks
-if (empty($post_title)) {
+$post_content = preg_replace('/^\s*```(?:html)?\s*$/mi', '', $post_content); // stray code fences
+
+// The writer may drift back to an old title, so the approved topic wins
+if (empty($post_title) || rtai_find_duplicate($post_title, $existing) !== null) {
     $post_title = $topic;
+    $post_slug  = '';
 }
 if (empty($post_slug)) {
     $post_slug = strtolower(preg_replace('/[^a-z0-9]+/i', '-', $topic));
-    $post_slug = trim($post_slug, '-') . '-' . date('Y');
+    $post_slug = trim($post_slug, '-');
+}
+if (in_array($post_slug, array_column($existing, 'slug'), true)) {
+    log_msg("Slug already exists: $post_slug. Nothing published.");
+    exit(1);
 }
 if (empty($post_excerpt)) {
-    $post_excerpt = "Learn everything about {$keyword} in 2026. Complete guide with tips, tools, and strategies.";
+    $post_excerpt = "Learn everything about {$keyword} : practical steps, tips and tools for creators.";
 }
 if (empty($post_content)) {
-    $post_content = $raw_post; // fallback: use full response as content
+    log_msg("FATAL: Post format not recognised. Nothing published.");
+    exit(1);
 }
 
 // ============================================================

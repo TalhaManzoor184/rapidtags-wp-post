@@ -28,12 +28,13 @@ Add this cron to run daily at 3 AM:
 ### Manual Run
 
 ```bash
+DRY_RUN=1 php rtai-auto-blogger.php   # pick a topic only
 php rtai-auto-blogger.php
 ```
 
 ## How It Works
 
-1. **Step 1** — Ask Gemini for a trending SEO topic (YouTube/TikTok/Instagram niche)
+1. **Step 1** — Load every published title, ask Gemini for 10 new topics, and drop any that match an existing post (`rtai-dedupe.php`). If none is new, nothing is published
 2. **Step 2** — Ask Gemini to write a full 800-1000 word blog post
 3. **Step 3** — Look up the best matching WordPress category
 4. **Step 4** — Create or find tag IDs in WordPress
